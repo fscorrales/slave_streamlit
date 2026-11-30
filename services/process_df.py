@@ -14,6 +14,9 @@ __all__ = [
     "componer_nro_comprobante",
     "separar_nro_comprobante",
     "apply_text_filters",
+    "TIPO_HONORARIOS",
+    "TIPO_NOTIFICACIONES",
+    "PARTIDA_NOTIFICACIONES",
 ]
 
 
@@ -31,6 +34,29 @@ from models.schemas import (
 )
 from utils.handling_files import read_csv_file
 from utils.transform_data import normalize_name_for_match
+
+# --------------------------------------------------
+# Tipos de comprobante con regla propia de ``partida``.
+#
+# El Back (``invico_back/src/slave/services/honorarios.py``) aplica la
+# partida de TODAS las líneas al agregar o editar un comprobante:
+#
+#   - ``"Honorarios"``     -> partida resuelta en el padrón de
+#                             Precarizados (la de la base de datos).
+#   - ``"Notificaciones"`` -> partida fija ``"315"``.
+#   - Cualquier otro tipo  -> partida fija ``"399"`` (p.ej.
+#                             Comisiones).
+#
+# ``actividad`` NUNCA la toca el Back: siempre proviene de la base de
+# datos (padrón de Precarizados al dar de alta, o la línea ya
+# persistida al editar), igual que en el patrón Honorarios vs.
+# Comisiones. Estas constantes son la única fuente de verdad: las
+# consume ``views/modals.py`` (modal_honorarios) para informar la
+# regla en la UI.
+# --------------------------------------------------
+TIPO_HONORARIOS: str = "Honorarios"
+TIPO_NOTIFICACIONES: str = "Notificaciones"
+PARTIDA_NOTIFICACIONES: str = "315"
 
 
 # --------------------------------------------------
@@ -503,10 +529,21 @@ def construir_payload_honorarios(
     Returns:
         Lista de dicts compatibles con ``HonorarioReport``.
 
+    Note:
+        Si ``tipo`` es ``"Notificaciones"``, la ``partida`` de cada
+        línea se fija en :data:`PARTIDA_NOTIFICACIONES` (``"315"``),
+        siguiendo la misma lógica que Honorarios vs. Comisiones. La
+        ``actividad`` NUNCA se toca: siempre proviene de la base de
+        datos (padrón de Precarizados). El helper también arma el
+        payload de **rollback** del modal de edición, por lo que la
+        regla se aplica también al restaurar un comprobante
+        Notificaciones.
+
     Raises:
         pydantic.ValidationError: Si alguna fila no cumple el
             esquema. El llamador debe informarlo y NO enviar nada.
     """
+    es_notificaciones: bool = tipo == TIPO_NOTIFICACIONES
     registros: list[dict[str, Any]] = []
     for fila in df_merged.to_dict(orient="records"):
         registro = _montar_registro(
@@ -518,6 +555,9 @@ def construir_payload_honorarios(
             cta_cte=cta_cte,
             tipo=tipo,
         )
+        # Partida fija para Notificaciones (la actividad viene de la BD).
+        if es_notificaciones:
+            registro["partida"] = PARTIDA_NOTIFICACIONES
         # Validación estricta contra el esquema del modelo.
         HonorarioReport.model_validate(registro)
         registros.append(registro)
@@ -649,12 +689,15 @@ def construir_payload_reescritura(
 
     Se usa al editar un comprobante pasándolo de un tipo distinto de
     ``"Honorarios"`` a ``"Honorarios"``: el Back fuerza la partida
-    ``"399"`` a todo tipo no-Honorarios y, al volver a Honorarios, no
-    puede saber qué partida corresponde a cada agente. Aquí la
-    ``partida`` de cada línea se resuelve contra el padrón de
-    Precarizados (``slave_precarizados``) cruzando ``nombre_completo``
-    con :func:`utils.transform_data.normalize_name_for_match`, el
-    mismo criterio que :func:`merge_informe_con_precarizados`.
+    ``"399"`` a todo tipo no-Honorarios (``"315"`` a Notificaciones)
+    y, al volver a Honorarios, no puede saber qué partida corresponde
+    a cada agente. Aquí la ``partida`` de cada línea se resuelve
+    contra el padrón de Precarizados (``slave_precarizados``) cruzando
+    ``nombre_completo`` con
+    :func:`utils.transform_data.normalize_name_for_match`, el mismo
+    criterio que :func:`merge_informe_con_precarizados`. La
+    ``actividad`` se conserva tal cual: proviene de la base de datos
+    (el Back nunca la modifica).
 
     Args:
         df_lineas: Líneas actuales del comprobante (``df_docs``), con

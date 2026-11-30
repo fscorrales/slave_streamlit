@@ -19,6 +19,9 @@ from services.data_fetcher import (
     get_referencias_honorarios,
 )
 from services.process_df import (
+    PARTIDA_NOTIFICACIONES,
+    TIPO_HONORARIOS,
+    TIPO_NOTIFICACIONES,
     componer_nro_comprobante,
     construir_payload_actualizacion_caratula,
     construir_payload_honorarios,
@@ -32,10 +35,17 @@ from utils.endpoints import Endpoints
 from utils.exceptions import AppBaseException
 from views.aux_tables import report_data_version_key
 
-# Tipo de comprobante que exige la partida real del padrón de
-# Precarizados. El Back fuerza la partida "399" a todo tipo distinto
-# de este al agregar o editar (ver modal_honorarios).
-TIPO_HONORARIOS: str = "Honorarios"
+# Nota: ``TIPO_HONORARIOS`` / ``TIPO_NOTIFICACIONES`` /
+# ``PARTIDA_NOTIFICACIONES`` se importan de ``services.process_df``
+# (fuente única de verdad). Regla de partida que aplica el Back al
+# agregar o editar un comprobante:
+#
+#   - Honorarios     -> partida del padrón de Precarizados (BD).
+#   - Notificaciones -> partida fija "315".
+#   - Otros (p.ej. Comisiones) -> partida fija "399".
+#
+# La ``actividad`` siempre viene de la base de datos (el Back nunca
+# la modifica). Ver ``modal_honorarios``.
 
 
 # --- MODAL: ELIMINAR COMPROBANTE GENERICO ---
@@ -399,7 +409,9 @@ def modal_honorarios(
     **Dos modos:**
 
     - **Alta** (``es_edicion=False``): ``POST /slave/honorarios/
-      add_many/{nro_comprobante}``.
+      add_many/{nro_comprobante}``. Si el tipo es ``"Notificaciones"``
+      la ``partida`` de cada línea se envía fija en ``"315"`` (el
+      Back la re-aplica igual); la ``actividad`` viene del padrón.
     - **Edición** (``es_edicion=True``): sólo se modifica la
       **carátula** de un comprobante existente (fecha, nro de
       comprobante, cta_cte y tipo) mediante **un único**
@@ -412,13 +424,27 @@ def modal_honorarios(
       cargarlo.
       **Excepción — paso a tipo Honorarios:** si el comprobante era
       de un tipo distinto y el nuevo tipo es ``"Honorarios"``, el
-      Back mantendría las partidas ``"399"`` forzadas. En ese caso
-      el modal **reescribe** las líneas con
-      ``DELETE .../delete_many`` + ``POST .../add_many`` y resuelve
-      cada ``partida`` contra el padrón de Precarizados (merge por
-      nombre normalizado). Si algún agente no matchea se aborta
-      **antes** de tocar la API; si el POST falla tras el DELETE se
-      intenta restaurar el comprobante original.
+      Back mantendría las partidas ``"399"`` (o ``"315"`` si venía de
+      *Notificaciones*) forzadas. En ese caso el modal **reescribe**
+      las líneas con ``DELETE .../delete_many`` + ``POST .../add_many``
+      y resuelve cada ``partida`` contra el padrón de Precarizados
+      (merge por nombre normalizado). Si algún agente no matchea se
+      aborta **antes** de tocar la API; si el POST falla tras el
+      DELETE se intenta restaurar el comprobante original.
+
+    **Regla de partida por tipo** (la aplica el Back; la ``actividad``
+    siempre es la de la base de datos):
+
+        - ``"Honorarios"``     -> partida del padrón de Precarizados.
+        - ``"Notificaciones"`` -> partida fija ``"315"``.
+        - Cualquier otro tipo  -> partida fija ``"399"`` (Comisiones,
+          etc.).
+
+    El modal sólo **reescribe** líneas al pasar a *Honorarios* (único
+    caso en que la partida depende de cada agente); el resto de los
+    cambios de tipo (incluido ir y venir de *Notificaciones*) se
+    resuelven con el ``PUT`` de carátula, porque la partida es fija
+    para todas las líneas.
 
     Flujo de **alta**, secuencial y **sin tabs** (las pestañas no se
     pueden bloquear y el usuario podría saltarse el gate):
@@ -515,7 +541,8 @@ def modal_honorarios(
             _barra_cancelar()
             return
         # Tipo previo del comprobante: define si al guardar hay que
-        # reescribir las líneas (paso a Honorarios con partidas "399").
+        # reescribir las líneas (paso a Honorarios: el Back mantendría
+        # las partidas forzadas "399"/"315" en vez de las del padrón).
         tipo_original = _a_texto((datos_carga or {}).get("tipo")).strip()
         if not tipo_original and "tipo" in df_docs.columns:
             tipo_original = _a_texto(df_docs["tipo"].iloc[0]).strip()
@@ -534,6 +561,10 @@ def modal_honorarios(
             "tipo, el comprobante se **reescribirá** (DELETE + ADD) y "
             "las partidas se resolverán contra el padrón de "
             "Precarizados.\n\n"
+            "ℹ️ Si el tipo es (o pasa a ser) **Notificaciones**, la "
+            "**partida** de todas las líneas queda fija en "
+            f"`{PARTIDA_NOTIFICACIONES}` y la **actividad** conserva "
+            "la de la base de datos.\n\n"
             "ℹ️ Para **reemplazar las líneas** del comprobante, "
             "elimínelo con *Borrar* y vuélvalo a cargar."
         )
@@ -710,8 +741,12 @@ def modal_honorarios(
     cta_limpia: str = "" if cta_cte is None else str(cta_cte).strip()
 
     # ¿La edición pasa un comprobante NO-Honorarios a Honorarios? En
-    # ese caso el Back mantendría las partidas "399" forzadas y hay
-    # que reescribir las líneas con las partidas reales del padrón.
+    # ese caso el Back mantendría las partidas forzadas ("399", o
+    # "315" si venía de Notificaciones) y hay que reescribir las
+    # líneas con las partidas reales del padrón. Es el ÚNICO caso que
+    # requiere reescritura: los cambios hacia/desde Notificaciones se
+    # resuelven con el PUT de carátula porque esa partida es fija para
+    # todas las líneas.
     cambio_a_honorarios: bool = (
         es_edicion
         and tipo_limpio == TIPO_HONORARIOS
@@ -728,6 +763,22 @@ def modal_honorarios(
         )
     )
 
+    # Regla de partida visible para el usuario (alta y edición): el
+    # Back fija la partida al guardar y la actividad es siempre la de
+    # la base de datos (padrón / línea existente).
+    if tipo_limpio == TIPO_NOTIFICACIONES:
+        st.caption(
+            f"ℹ️ Tipo **Notificaciones**: la **partida** de todas las "
+            f"líneas se fijará en `{PARTIDA_NOTIFICACIONES}` y la "
+            "**actividad** conservará la de la base de datos."
+        )
+    elif tipo_limpio == TIPO_HONORARIOS:
+        st.caption(
+            "ℹ️ Tipo **Honorarios**: la **partida** de cada línea se "
+            "resuelve contra el padrón de Precarizados y la "
+            "**actividad** conserva la de la base de datos."
+        )
+
     # ═══════════ CONFIRMACIÓN ═══════════
     st.markdown("#### Confirmación")
     if es_edicion:
@@ -742,7 +793,8 @@ def modal_honorarios(
                 f"las **{len(df_docs)}** línea(s) del comprobante "
                 f"`{nro_original}` con `DELETE .../delete_many` + "
                 f"`POST .../add_many`: cada partida se resolverá "
-                f"contra el padrón de Precarizados{nuevo_txt}."
+                f"contra el padrón de Precarizados y la actividad "
+                f"se conservará{nuevo_txt}."
             )
         else:
             endpoint_desc: str = (
@@ -752,14 +804,25 @@ def modal_honorarios(
             st.caption(
                 f"Se actualizará la carátula de **{len(df_docs)}** línea(s) "
                 f"del comprobante `{nro_original}` con **un solo `PUT`** a "
-                f"{endpoint_desc}{nuevo_txt}."
+                f"{endpoint_desc}{nuevo_txt}. La **partida** quedará según "
+                f"el tipo: `{PARTIDA_NOTIFICACIONES}` en *Notificaciones*, "
+                "`399` en el resto de los no-Honorarios y la del padrón "
+                "en *Honorarios* (la **actividad** no cambia)."
             )
     else:
         endpoint_desc = (
             f"`{Endpoints.SLAVE_HONORARIOS.value}/add_many/"
             f"{quote(nro_comprobante, safe='') if nro_comprobante else '...'}"
         )
-        st.caption(f"Se enviarán **{len(df_merged)}** documentos a {endpoint_desc}.")
+        st.caption(
+            f"Se enviarán **{len(df_merged)}** documentos a {endpoint_desc}."
+            + (
+                f" La **partida** de cada línea quedará en "
+                f"`{PARTIDA_NOTIFICACIONES}`."
+                if tipo_limpio == TIPO_NOTIFICACIONES
+                else ""
+            )
+        )
 
     st.markdown("---")
     with st.container(
@@ -804,10 +867,11 @@ def modal_honorarios(
             # ══════════ MODO EDICIÓN ══════════
             if es_edicion:
                 # ── Caso especial: no-Honorarios → Honorarios ──
-                # El Back fuerza la partida "399" a todo tipo distinto
-                # de Honorarios y, al volver a Honorarios, no sabe qué
-                # partida corresponde a cada agente: hay que reescribir
-                # las líneas con las partidas del padrón.
+                # El Back fuerza la partida "399" a los no-Honorarios
+                # ("315" a Notificaciones) y, al volver a Honorarios,
+                # no sabe qué partida corresponde a cada agente: hay
+                # que reescribir las líneas con las partidas del
+                # padrón (la actividad se conserva: es la de la BD).
                 if cambio_a_honorarios:
                     try:
                         df_precarizados = get_precarizados(
@@ -861,9 +925,9 @@ def modal_honorarios(
 
                     # Payload de rollback: líneas originales con la
                     # carátula previa, por si el POST falla después
-                    # del DELETE (las partidas "399" ya vienen en
-                    # df_docs y el Back las re-aplica al no ser
-                    # Honorarios).
+                    # del DELETE (las partidas forzadas "399"/"315"
+                    # ya vienen en df_docs y el Back las re-aplica al
+                    # reconstruir con el tipo original).
                     fila_inicial: pd.Series = df_docs.iloc[0]
                     ejercicio_original: int = ejercicio
                     if "ejercicio" in df_docs.columns and pd.notna(
@@ -949,10 +1013,11 @@ def modal_honorarios(
 
                     with st.spinner(
                         f"Reescribiendo {len(registros_reescritura)} "
-                        "línea(s) con las partidas del padrón..."
+                        "línea(s) con las partidas del padrón "
+                        "(actividad sin cambios)..."
                     ):
                         # 1) Borrar las líneas actuales (partidas
-                        #    "399" forzadas por el Back).
+                        #    forzadas por el Back: "399" / "315").
                         try:
                             borrado = delete_request(endpoint_borrado, token=token)
                         except AppBaseException as exc:
@@ -991,7 +1056,7 @@ def modal_honorarios(
                         st.toast(
                             f"✅ Comprobante `{nro_comprobante}` reescrito: "
                             f"{len(registros_reescritura)} línea(s) con "
-                            "partidas corregidas",
+                            "partidas corregidas según el padrón",
                             icon="📈",
                         )
                         # Invalida el caché de la grilla y referencias.
@@ -1048,7 +1113,12 @@ def modal_honorarios(
                     st.snow()
                     st.toast(
                         f"✅ Comprobante `{nro_comprobante}` actualizado: "
-                        f"carátula de {len(df_docs)} línea(s)",
+                        f"carátula de {len(df_docs)} línea(s)"
+                        + (
+                            f" · partida `{PARTIDA_NOTIFICACIONES}`"
+                            if tipo_limpio == TIPO_NOTIFICACIONES
+                            else ""
+                        ),
                         icon="📈",
                     )
                     # Invalida el caché de la grilla y de las referencias.
@@ -1093,7 +1163,12 @@ def modal_honorarios(
                     st.snow()
                     st.toast(
                         f"✅ Comprobante {nro_comprobante}: "
-                        f"+{len(registros)} documentos",
+                        f"+{len(registros)} documentos"
+                        + (
+                            f" · partida `{PARTIDA_NOTIFICACIONES}`"
+                            if tipo_limpio == TIPO_NOTIFICACIONES
+                            else ""
+                        ),
                         icon="📈",
                     )
                     # Invalida el caché de la grilla y de las referencias.
