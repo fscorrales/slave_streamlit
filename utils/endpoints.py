@@ -13,5 +13,7 @@ class Endpoints(str, Enum):
     SLAVE_FACTUREROS_ACTIVIDADES = "/slave/factureros/actividades"
     SLAVE_FACTUREROS_PARTIDAS = "/slave/factureros/partidas"
     SLAVE_HONORARIOS = "/slave/honorarios"
+    SLAVE_HONORARIOS_AGRUPADOS = "/slave/honorarios/agregados"
+    SLAVE_HONORARIOS_COMPROBANTE = "/slave/honorarios/comprobante"
     SLAVE_HONORARIOS_CTAS_CTES = "/slave/honorarios/ctasCtes"
     SLAVE_HONORARIOS_TIPOS_COMPROBANTES = "/slave/honorarios/tiposComprobantes"

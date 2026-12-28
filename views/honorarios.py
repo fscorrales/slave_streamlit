@@ -67,7 +67,11 @@ def dataframe_honorarios_comprobantes(
         border=True,
         width="stretch",
     ):
-        # 1. Creamos una fila de inputs usando columnas (podés elegir cuáles indexar)
+        # 1. La API devuelve filas AGREGADAS por (carátula +
+        #    actividad/partida) con los importes ya sumados; la grilla
+        #    muestra una fila por comprobante, así que se re-agrupa por
+        #    la carátula sumando el importe bruto (suma de sumas =
+        #    total crudo, la suma es aditiva).
         df_filtrado = (
             df_comprobantes.groupby(
                 ["ejercicio", "mes", "fecha", "nro_comprobante", "tipo", "cta_cte"]
@@ -133,8 +137,11 @@ def dataframe_honorarios_comprobantes(
                     datos_edicion = df_filtrado.iloc[selected_row_index].to_dict()
                     # Microsegundos: evita que dos aperturas en el mismo
                     # segundo compartan el estado de los widgets (las keys
-                    # derivan del prefijo). Se pasa el df SIN agrupar para
-                    # que el modal resuelva los id de cada línea.
+                    # derivan del prefijo). El df va AGREGADO: al modal le
+                    # alcanza con los nro_comprobante para el pre-check de
+                    # duplicados; las líneas completas (cuit, importes,
+                    # id) las consulta él mismo, cacheadas, vía la ruta
+                    # dedicada GET /slave/honorarios/comprobante/{nro}.
                     modal_honorarios(
                         key_prefix=(
                             f"edit_honorario_"
@@ -160,8 +167,10 @@ def dataframe_honorarios_comprobantes(
                     selected_row_index = event.selection.rows[0]
                     main_data = df_filtrado.iloc[selected_row_index].to_dict()
                     selected_id = main_data.get("nro_comprobante")
-                    # df_filtrado está agrupado por comprobante y no conserva
-                    # las columnas de detalle, por eso se usa el df sin agrupar.
+                    # df_filtrado está agrupado por comprobante y no
+                    # conserva actividad/partida: se usa el df agregado
+                    # de la API, que trae una fila por (comprobante,
+                    # actividad, partida) con los importes sumados.
                     df_imp = df_comprobantes[
                         df_comprobantes["nro_comprobante"] == selected_id
                     ]
@@ -280,6 +289,10 @@ def render() -> None:
 
     # Fetch con caché (@st.cache_data en services/data_fetcher.py);
     # honorarios_dataframes_iteration lo incrementan los CRUD al guardar.
+    # La API devuelve la colección AGREGADA por comprobante (ruta
+    # /slave/honorarios/agregados): sin los campos pesados de línea y
+    # con importes/retenciones ya sumados. El modal de edición paga
+    # el detalle de UN comprobante recién al editar (ruta dedicada).
     try:
         trigger = int(st.session_state.get("honorarios_dataframes_iteration", 0))
         df_honorarios = get_honorarios(

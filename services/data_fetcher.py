@@ -20,6 +20,7 @@ __all__ = [
     "get_referencias_honorarios",
     "get_ejercicios_list",
     "get_honorarios",
+    "get_lineas_comprobante",
     "sincronizar_caches",
 ]
 
@@ -27,6 +28,7 @@ import logging
 import os
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import pandas as pd
 import streamlit as st
@@ -352,7 +354,30 @@ def get_ejercicios_list() -> list[int]:
 def get_honorarios(
     selections: list, filtro_avanzado: str = "", update_trigger: int = 0
 ) -> pd.DataFrame:
+    """Descarga los honorarios **agregados** por comprobante.
 
+    Consulta ``GET /slave/honorarios/agregados``: la colección llega
+    agrupada por (carátula + actividad/partida) con importes y
+    retenciones ya sumados, y sin los campos pesados de línea
+    (``nombre_completo``, ``cuit``, ``id``, ``updated_at``). La vista
+    re-agrupa por carátula para la grilla; las líneas COMPLETAS de un
+    comprobante las pide el modal de edición vía
+    :func:`get_lineas_comprobante`.
+
+    Args:
+        selections: Pares ``(nombre_param, valores)`` de los filtros
+            del header (ej. ``("ejercicio", [2025, 2026])``).
+        filtro_avanzado: Filtro dinámico (e.g. ``ejercicio=2024``).
+        update_trigger: Incrementar para forzar la actualización de
+            caché (se incluye en la clave, sin usarse en la query).
+
+    Returns:
+        DataFrame agregado; vacío si no hay resultados.
+
+    Raises:
+        APIConnectionError: Si no hay conexión con la API.
+        APIResponseError: Si la API retorna un error.
+    """
     params_peticion = {
         "limit": 0,
         "queryFilter": filtro_avanzado,
@@ -362,7 +387,7 @@ def get_honorarios(
             params_peticion[nombre_param] = ",".join(map(str, valores))
 
     df: pd.DataFrame = fetch_dataframe(
-        Endpoints.SLAVE_HONORARIOS.value, params=params_peticion
+        Endpoints.SLAVE_HONORARIOS_AGRUPADOS.value, params=params_peticion
     )
     if not df.empty:
         df = df.sort_values(
@@ -370,6 +395,44 @@ def get_honorarios(
         )
 
     return df
+
+
+# --------------------------------------------------
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_lineas_comprobante(
+    nro_comprobante: str, update_trigger: int = 0
+) -> pd.DataFrame:
+    """Descarga las líneas COMPLETAS (sin agregar) de un comprobante.
+
+    Consulta la ruta dedicada ``GET /slave/honorarios/comprobante/
+    {nro_comprobante}``, que evita los problemas de parseo del
+    ``queryFilter`` (coma como separador, ``=`` como operador y
+    ``format_value`` convirtiendo valores numéricos a ``int``).
+    Sólo la necesita el modal de edición de honorarios (``df_docs``):
+    la grilla trabaja con el df agregado de :func:`get_honorarios`.
+
+    Args:
+        nro_comprobante: Nro. completo del comprobante (``"00000/aa"``).
+        update_trigger: Incrementar para forzar la actualización de
+            caché (se incluye en la clave, sin usarse en la query).
+
+    Returns:
+        DataFrame con las líneas del comprobante; vacío si no existe
+        o si ``nro_comprobante`` viene vacío.
+
+    Raises:
+        APIConnectionError: Si no hay conexión con la API.
+        APIResponseError: Si la API retorna un error.
+    """
+    nro_limpio: str = (nro_comprobante or "").strip()
+    if not nro_limpio:
+        return pd.DataFrame()
+
+    endpoint: str = (
+        f"{Endpoints.SLAVE_HONORARIOS_COMPROBANTE.value}"
+        f"/{quote(nro_limpio, safe='')}"
+    )
+    return fetch_dataframe(endpoint)
 
 
 # --------------------------------------------------

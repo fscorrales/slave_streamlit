@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from components.buttons import button_cancel, button_submit
 from services.api_slave import delete_request, post_request, put_request
 from services.data_fetcher import (
+    get_lineas_comprobante,
     get_precarizados,
     get_referencias_factureros,
     get_referencias_honorarios,
@@ -473,10 +474,15 @@ def modal_honorarios(
             grilla agrupada); ``None`` en modo alta.
         es_edicion: ``True`` habilita el modo edición (carátula) y
             deshabilita el Paso 1 de carga de CSV.
-        df_honorarios: DataFrame **sin agrupar** de la colección
-            (con los ``id`` de cada línea). Sólo es necesario en modo
-            edición; de ``None`` el modal informa y no permite
-            continuar.
+        df_honorarios: DataFrame **agregado** de la vista (una fila
+            por carátula + actividad/partida, el que alimenta la
+            grilla). Sólo se usa para el pre-check de duplicados
+            (``nro_comprobante`` únicos); las líneas completas del
+            comprobante a editar se consultan con
+            :func:`get_lineas_comprobante` vía la ruta dedicada
+            ``GET /slave/honorarios/comprobante/{nro}``. De ``None``
+            el pre-check queda desactivado (best-effort: la
+            autoridad final es el Back, que responde 409).
         session_state_update_key: Clave de ``st.session_state`` a
             incrementar tras guardar, para refrescar la grilla de
             honorarios (y las referencias de ``tipo``/``cta_cte``).
@@ -509,9 +515,10 @@ def modal_honorarios(
     # selectbox de la carátula, así que en el modo alta el Paso 1
     # (uploader) se dibuja sin tocar la API.
 
-    # Pre-check de duplicados: usa los honorarios ya cargados en la
-    # vista (gratis, sin llamada extra). Es best-effort porque sólo ve
-    # lo que está filtrado; la autoridad final es el Back.
+    # Pre-check de duplicados: usa los nro_comprobante del df AGREGADO
+    # de la vista (gratis, sin llamada extra a la API). Es best-effort
+    # porque sólo ve lo que está filtrado; la autoridad final es el
+    # Back (409 al agregar/renumerar un comprobante existente).
     existentes: set[str] = set()
     if (
         df_honorarios is not None
@@ -523,19 +530,30 @@ def modal_honorarios(
         } - {""}
 
     # ── MODO EDICIÓN: resolver las líneas del comprobante ──
+    # El df de la vista llega AGREGADO (carátula + actividad/partida),
+    # sin detalle por línea, así que las líneas COMPLETAS se consultan
+    # por la ruta dedicada GET /slave/honorarios/comprobante/{nro}
+    # (cuit, nombre_completo, importes, id). El caché de
+    # get_lineas_comprobante (key = nro + update_trigger) evita un
+    # GET en cada re-ejecución del diálogo al tipear en los widgets.
     nro_original: str = ""
     tipo_original: str = ""
     df_docs = pd.DataFrame()
     if es_edicion:
-        if df_honorarios is None or df_honorarios.empty:
-            st.error("No hay datos de honorarios disponibles para editar.")
+        nro_original = _a_texto((datos_carga or {}).get("nro_comprobante"))
+        if not nro_original:
+            st.error("No se pudo identificar el comprobante a editar.")
             _barra_cancelar()
             return
-        nro_original = _a_texto((datos_carga or {}).get("nro_comprobante"))
-        if "nro_comprobante" in df_honorarios.columns:
-            df_docs = df_honorarios[
-                df_honorarios["nro_comprobante"].astype(str).str.strip() == nro_original
-            ].copy()
+        try:
+            df_docs = get_lineas_comprobante(nro_original, update_trigger)
+        except AppBaseException as exc:
+            st.error(
+                "⚠️ No se pudieron cargar las líneas del comprobante "
+                f"`{nro_original}`: {exc}"
+            )
+            _barra_cancelar()
+            return
         if df_docs.empty:
             st.error(f"No se encontraron las líneas del comprobante `{nro_original}`.")
             _barra_cancelar()

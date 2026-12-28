@@ -10,6 +10,7 @@ from services.api_slave import (
 from services.data_fetcher import (
     get_ejercicios_list,
     get_honorarios,
+    get_lineas_comprobante,
     get_precarizados,
     get_referencias_factureros,
     get_referencias_honorarios,
@@ -27,5 +28,6 @@ __all__ = [
     "get_referencias_honorarios",
     "get_ejercicios_list",
     "get_honorarios",
+    "get_lineas_comprobante",
     "sincronizar_caches",
 ]
