@@ -22,6 +22,18 @@ CANTIDAD_COLUMNAS: int = 3
 # configuracion regional de quien abre el archivo.
 FORMATO_MONEDA_XLSX: str = '"$ "#,##0.00'
 
+# Códigos contables de retencion (ver ``utils/transform_data.py``):
+# 255 = embargo, 341 = descuento.
+CODIGO_RETENCION_255: str = "255"
+CODIGO_RETENCION_341: str = "341"
+
+# Leyenda escrita junto al importe de la retencion 341: el importe de la
+# retencion 255 (embargo) esta incluido en el total de la 341 (descuento).
+LEYENDA_RETENCION_341: str = (
+    f"Importe de la retencion {CODIGO_RETENCION_255} "
+    f"incluido en la retencion {CODIGO_RETENCION_341}"
+)
+
 # Campos del comprobante: (etiqueta mostrada, clave en ``main_data``)
 CAMPOS_COMPROBANTE: list[tuple[str, str]] = [
     ("Ejercicio", "ejercicio"),
@@ -39,6 +51,7 @@ _FONT_CABECERA = Font(bold=True)
 _FILL_CABECERA = PatternFill(
     start_color="D9E1F2", end_color="D9E1F2", fill_type="solid"
 )
+_FONT_LEYENDA = Font(italic=True, size=9, color="4B5563")
 _THIN_SIDE = Side(style="thin", color="9CA3AF")
 _BORDER_CELDA = Border(
     left=_THIN_SIDE, right=_THIN_SIDE, top=_THIN_SIDE, bottom=_THIN_SIDE
@@ -170,7 +183,9 @@ def build_comprobante_xlsx(
         df_imp: DataFrame con columnas ``actividad``, ``partida`` e
             ``importe_bruto``.
         df_ret: DataFrame con columnas ``codigo`` e ``importe``. Puede estar
-            vacío (se mostrará "Sin retenciones").
+            vacío (se mostrará "Sin retenciones"). Si aparece el código
+            ``341``, en la celda contigua a su importe se escribe
+            ``LEYENDA_RETENCION_341``.
 
     Returns:
         Contenido binario del ``.xlsx`` listo para ``st.download_button``.
@@ -228,18 +243,31 @@ def build_comprobante_xlsx(
 
     # 3. Retenciones
     fila = _escribir_titulo_seccion(ws, fila, "Retenciones")
-    fila = _escribir_encabezado_columnas(ws, fila, ["Código", "Importe"])
+    fila = _escribir_encabezado_columnas(
+        ws, fila, ["Código", "Importe", "Aclaración"]
+    )
     if df_ret.empty:
-        fila = _escribir_fila_valores(ws, fila, ["Sin retenciones", ""])
+        fila = _escribir_fila_valores(ws, fila, ["Sin retenciones", "", ""])
     else:
         for _, registro in df_ret.iterrows():
+            codigo = _texto(registro.get("codigo"))
+            valores: list[str | float] = [codigo, _moneda(registro.get("importe"))]
+            if codigo == CODIGO_RETENCION_341:
+                valores.append(LEYENDA_RETENCION_341)
             fila = _escribir_fila_valores(
                 ws,
                 fila,
-                [_texto(registro.get("codigo")), _moneda(registro.get("importe"))],
+                valores,
                 alinear_derecha=(2,),
                 columnas_moneda=(2,),
             )
+            if codigo == CODIGO_RETENCION_341:
+                # La leyenda queda en la celda contigua (derecha) al importe.
+                celda_leyenda = ws.cell(row=fila - 1, column=3)
+                celda_leyenda.font = _FONT_LEYENDA
+                celda_leyenda.alignment = Alignment(
+                    horizontal="left", vertical="center"
+                )
         total_retenciones = df_ret["importe"].sum()
         fila = _escribir_fila_valores(
             ws,
